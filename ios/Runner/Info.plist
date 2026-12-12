@@ -49,6 +49,10 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>This app uses the camera to scan math problems.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>This app uses your photo library to select math problem images.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>This app uses the microphone for voice calculator input.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

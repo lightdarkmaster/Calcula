@@ -4,6 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
+import 'package:image_picker/image_picker.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:tesseract_ocr/tesseract_ocr.dart';
+import 'package:tesseract_ocr/ocr_engine_config.dart';
 
 import '../../../../app/theme/color_palette.dart';
 import '../../../../shared/models/app_settings.dart';
@@ -61,6 +65,154 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
       }
     }
     return cleaned.toString().replaceAll('*', '×').replaceAll('/', '÷').replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  Future<void> _scanProblem() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final panel = isDark ? const Color(0xFF141B30) : Colors.white.withValues(alpha: 0.96);
+        final border = isDark ? Colors.white.withValues(alpha: 0.10) : Colors.white.withValues(alpha: 0.8);
+        final textColor = isDark ? Colors.white : const Color(0xFF17213A);
+        final sub = isDark ? AppPalette.darkTextSecondary : AppPalette.lightTextSecondary;
+        Widget option(IconData icon, String label, ImageSource value) {
+          return InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => Navigator.pop(sheetContext, value),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                color: isDark ? Colors.white.withValues(alpha: 0.05) : const Color(0xFFF4F7FF),
+                border: Border.all(color: isDark ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFDDE6F8)),
+              ),
+              child: Row(children: [
+                Icon(icon, color: textColor),
+                const SizedBox(width: 12),
+                Text(label, style: TextStyle(color: textColor, fontWeight: FontWeight.w600)),
+              ]),
+            ),
+          );
+        }
+        return Container(
+          margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+          decoration: BoxDecoration(color: panel, borderRadius: BorderRadius.circular(24), border: Border.all(color: border)),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Container(width: 42, height: 4, decoration: BoxDecoration(color: sub.withValues(alpha: 0.35), borderRadius: BorderRadius.circular(99))),
+            const SizedBox(height: 14),
+            Text('Scan math problem', style: TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            Text('Take a photo or pick an image to extract and solve a calculation.', style: TextStyle(color: sub, fontSize: 13), textAlign: TextAlign.center),
+            const SizedBox(height: 14),
+            option(Icons.photo_camera_rounded, 'Camera', ImageSource.camera),
+            const SizedBox(height: 10),
+            option(Icons.photo_library_rounded, 'Gallery', ImageSource.gallery),
+          ]),
+        );
+      },
+    );
+    if (source == null || !mounted) return;
+
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(source: source, imageQuality: 85);
+      if (picked == null || !mounted) return;
+
+      String raw = '';
+      // Prefer Tesseract (offline) as requested; fall back to ML Kit if unavailable.
+      try {
+        raw = (await TesseractOcr.extractText(
+          picked.path,
+          config: const OCRConfig(language: 'eng', engine: OCREngine.tesseract),
+        )).trim();
+      } catch (_) {
+        final inputImage = InputImage.fromFilePath(picked.path);
+        final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
+        final recognized = await recognizer.processImage(inputImage);
+        await recognizer.close();
+        raw = recognized.text.trim();
+      }
+      if (!mounted) return;
+      if (raw.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No text detected in the image.')));
+        return;
+      }
+
+      final expr = _extractMathExpression(raw);
+      if (expr.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Detected text, but no math expression found: $raw')));
+        return;
+      }
+
+      final notifier = ref.read(calculatorProvider.notifier);
+      notifier.insertText(expr);
+      // Try to evaluate immediately for convenience.
+      notifier.evaluate();
+
+      if (!mounted) return;
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final panel = isDark ? const Color(0xFF141B30) : Colors.white.withValues(alpha: 0.96);
+      final border = isDark ? Colors.white.withValues(alpha: 0.10) : Colors.white.withValues(alpha: 0.8);
+      final textColor = isDark ? Colors.white : const Color(0xFF17213A);
+      final sub = isDark ? AppPalette.darkTextSecondary : AppPalette.lightTextSecondary;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => Dialog(
+          backgroundColor: Colors.transparent,
+          child: Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(color: panel, borderRadius: BorderRadius.circular(22), border: Border.all(color: border)),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Scanned problem', style: TextStyle(color: textColor, fontSize: 18, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              Text('Detected', style: TextStyle(color: sub, fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              Text(raw, style: TextStyle(color: textColor, fontSize: 13)),
+              const SizedBox(height: 10),
+              Text('Expression', style: TextStyle(color: sub, fontSize: 12, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              Text(expr, style: TextStyle(color: textColor, fontSize: 16, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 14),
+              Align(alignment: Alignment.centerRight, child: TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))),
+            ]),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Scan failed: $e')));
+    }
+  }
+
+  String _extractMathExpression(String raw) {
+    final lines = raw.split(RegExp(r'[\n\r]+')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    final candidates = <String>[];
+    for (final line in lines) {
+      var s = line
+          .replaceAll('×', '*')
+          .replaceAll('÷', '/')
+          .replaceAll('−', '-')
+          .replaceAll('–', '-')
+          .replaceAll(' ', '');
+      // Keep math-like chars only
+      s = RegExp(r'[0-9+\-*/().^%]+').allMatches(s).map((m) => m.group(0)!).join();
+      if (s.isEmpty) continue;
+      // Must contain at least a digit and an operator or be a number expression
+      final hasDigit = RegExp(r'\d').hasMatch(s);
+      final hasOp = RegExp(r'[+\-*/^%()]').hasMatch(s);
+      if (hasDigit && (hasOp || s.length > 1)) {
+        // normalize back to app symbols
+        s = s.replaceAll('*', '×').replaceAll('/', '÷');
+        candidates.add(s);
+      }
+    }
+    if (candidates.isEmpty) return '';
+    // Prefer the longest candidate (usually the full expression)
+    candidates.sort((a, b) => b.length.compareTo(a.length));
+    return candidates.first;
   }
 
   Future<void> _listenAndApply() async {
@@ -391,23 +543,32 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
                             if (!isLandscape && !calc.isScientific)
                               Padding(
                                 padding: const EdgeInsets.only(top: 2, bottom: 4),
-                                child: GestureDetector(
-                                  onTap: _listenAndApply,
-                                  behavior: HitTestBehavior.opaque,
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(Icons.mic_none_rounded, size: 14, color: (isDark ? AppPalette.darkTextSecondary : AppPalette.lightTextSecondary).withValues(alpha: 0.8)),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'Swipe right on keypad for voice input',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: (isDark ? AppPalette.darkTextSecondary : AppPalette.lightTextSecondary).withValues(alpha: 0.85),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    GestureDetector(
+                                      onTap: _listenAndApply,
+                                      behavior: HitTestBehavior.opaque,
+                                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                        Icon(Icons.mic_none_rounded, size: 14, color: (isDark ? AppPalette.darkTextSecondary : AppPalette.lightTextSecondary).withValues(alpha: 0.85)),
+                                        const SizedBox(width: 4),
+                                        Text('Swipe right: voice', style: TextStyle(fontSize: 11, color: (isDark ? AppPalette.darkTextSecondary : AppPalette.lightTextSecondary).withValues(alpha: 0.85))),
+                                      ]),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                                      child: Text('•', style: TextStyle(fontSize: 11, color: (isDark ? AppPalette.darkTextSecondary : AppPalette.lightTextSecondary).withValues(alpha: 0.6))),
+                                    ),
+                                    GestureDetector(
+                                      onTap: _scanProblem,
+                                      behavior: HitTestBehavior.opaque,
+                                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                        Icon(Icons.document_scanner_outlined, size: 14, color: (isDark ? AppPalette.darkTextSecondary : AppPalette.lightTextSecondary).withValues(alpha: 0.85)),
+                                        const SizedBox(width: 4),
+                                        Text('Swipe left: scan', style: TextStyle(fontSize: 11, color: (isDark ? AppPalette.darkTextSecondary : AppPalette.lightTextSecondary).withValues(alpha: 0.85))),
+                                      ]),
+                                    ),
+                                  ],
                                 ),
                               )
                             else
@@ -417,8 +578,11 @@ class _CalculatorScreenState extends ConsumerState<CalculatorScreen> {
                                 behavior: HitTestBehavior.translucent,
                                 onHorizontalDragEnd: (details) {
                                   final v = details.primaryVelocity ?? 0;
-                                  if (!isLandscape && !calc.isScientific && v > 350) {
+                                  if (isLandscape || calc.isScientific) return;
+                                  if (v > 350) {
                                     _listenAndApply();
+                                  } else if (v < -350) {
+                                    _scanProblem();
                                   }
                                 },
                                 child: AnimatedSwitcher(
